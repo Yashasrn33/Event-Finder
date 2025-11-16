@@ -1,0 +1,322 @@
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                       EVENT CONCIERGE AGENT ARCHITECTURE                      ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+┌────────────────────────────────────────────────────────────────────────────┐
+│                           USER INTERACTION LAYER                            │
+├────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐     │
+│  │   Browser   │  │  Command    │  │   Python    │  │    cURL     │     │
+│  │   Client    │  │    Line     │  │   Script    │  │   Request   │     │
+│  └──────┬──────┘  └──────┬──────┘  └──────┬──────┘  └──────┬──────┘     │
+│         │                │                │                │             │
+│         └────────────────┴────────────────┴────────────────┘             │
+│                                  │                                        │
+│                      "Find AI meetups in Boston"                         │
+│                                                                             │
+└────────────────────────────────────┬───────────────────────────────────────┘
+                                     │
+                                     ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│                            FASTAPI WEB SERVICE                              │
+│                                  (app.py)                                   │
+├────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐          │
+│  │  POST /events   │  │ POST /events/   │  │   GET /health   │          │
+│  │  Natural Lang.  │  │    search       │  │   Health Check  │          │
+│  │                 │  │  Structured     │  │                 │          │
+│  └────────┬────────┘  └────────┬────────┘  └────────┬────────┘          │
+│           │                    │                     │                   │
+│           └────────────────────┴─────────────────────┘                   │
+│                                 │                                         │
+│                           Pydantic Validation                             │
+│                                                                             │
+└────────────────────────────────────┬───────────────────────────────────────┘
+                                     │
+                                     ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│                          EVENT FINDER ORCHESTRATOR                          │
+│                            (event_finder.py)                                │
+├────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│  ┌──────────────────────────────────────────────────────────────────┐    │
+│  │  find_events(query, max_events, filter_past)                     │    │
+│  │                                                                    │    │
+│  │  Pipeline:                                                         │    │
+│  │  1. Parse query → slots                                           │    │
+│  │  2. Build search query                                            │    │
+│  │  3. Search web → URLs                                             │    │
+│  │  4. Scrape each URL → events                                      │    │
+│  │  5. Filter & deduplicate                                          │    │
+│  │  6. Return structured results                                     │    │
+│  └──────────────────────────────────────────────────────────────────┘    │
+│                                                                             │
+└────────────────────────────────────┬───────────────────────────────────────┘
+                                     │
+                     ┌───────────────┼───────────────┐
+                     │               │               │
+                     ▼               ▼               ▼
+        ┌────────────────┐ ┌────────────────┐ ┌────────────────┐
+        │   NLP PARSER   │ │ SEARCH CLIENT  │ │ EVENT SCRAPER  │
+        │                │ │                │ │                │
+        │ nlp_parser.py  │ │search_client.py│ │event_scraper.py│
+        └────────┬───────┘ └────────┬───────┘ └────────┬───────┘
+                 │                  │                  │
+                 ▼                  ▼                  ▼
+
+╔════════════════════════════════════════════════════════════════════════════╗
+║                           COMPONENT DETAILS                                 ║
+╚════════════════════════════════════════════════════════════════════════════╝
+
+┌────────────────────────────────────────────────────────────────────────────┐
+│ 1. NLP PARSER (nlp_parser.py)                                              │
+├────────────────────────────────────────────────────────────────────────────┤
+│ Technology: spaCy (en_core_web_sm) + dateparser                            │
+│                                                                             │
+│ Input:  "Find AI meetups in Boston this weekend"                           │
+│         │                                                                   │
+│         ├─► Named Entity Recognition (spaCy)                               │
+│         │   ├─ GPE/LOC entities → "Boston"                                 │
+│         │   ├─ DATE/TIME entities → "this weekend"                         │
+│         │   └─ Filter stop words → "AI meetups"                            │
+│         │                                                                   │
+│         └─► Date Normalization (dateparser)                                │
+│             └─ "this weekend" → [2025-11-20, 2025-11-21]                  │
+│                                                                             │
+│ Output: {                                                                   │
+│   "intent": "find_events",                                                 │
+│   "topic": "AI meetups",                                                   │
+│   "location": "Boston",                                                    │
+│   "date_range": {"start": "2025-11-20", "end": "2025-11-21"}             │
+│ }                                                                           │
+└────────────────────────────────────────────────────────────────────────────┘
+
+┌────────────────────────────────────────────────────────────────────────────┐
+│ 2. SEARCH CLIENT (search_client.py)                                        │
+├────────────────────────────────────────────────────────────────────────────┤
+│ Technology: SerpAPI (Google/Bing/DuckDuckGo)                               │
+│                                                                             │
+│ Input:  Parsed slots                                                        │
+│         │                                                                   │
+│         ├─► Build Query                                                    │
+│         │   "AI meetups events Boston this weekend"                        │
+│         │                                                                   │
+│         └─► Call SerpAPI                                                   │
+│             GET https://serpapi.com/search?q=...                           │
+│                                                                             │
+│ Output: [                                                                   │
+│   {                                                                         │
+│     "title": "Boston AI Meetup Group",                                     │
+│     "url": "https://meetup.com/boston-ai",                                 │
+│     "snippet": "Join us for AI discussions...",                            │
+│     "position": 1                                                           │
+│   },                                                                        │
+│   ...                                                                       │
+│ ]                                                                           │
+└────────────────────────────────────────────────────────────────────────────┘
+
+┌────────────────────────────────────────────────────────────────────────────┐
+│ 3. EVENT SCRAPER (event_scraper.py)                                        │
+├────────────────────────────────────────────────────────────────────────────┤
+│ Technology: BeautifulSoup + lxml                                            │
+│                                                                             │
+│ For each URL:                                                               │
+│                                                                             │
+│ ┌─────────────────────────────────────────────────────────────┐          │
+│ │ A. Fetch HTML                                                │          │
+│ │    requests.get(url) → HTML string                          │          │
+│ └────────────────────┬────────────────────────────────────────┘          │
+│                      │                                                     │
+│                      ▼                                                     │
+│ ┌─────────────────────────────────────────────────────────────┐          │
+│ │ B. Parse with BeautifulSoup                                 │          │
+│ │    soup = BeautifulSoup(html, 'lxml')                       │          │
+│ └────────────────────┬────────────────────────────────────────┘          │
+│                      │                                                     │
+│                      ▼                                                     │
+│ ┌─────────────────────────────────────────────────────────────┐          │
+│ │ C. Extract Strategy 1: JSON-LD (Primary) ⭐                 │          │
+│ │                                                              │          │
+│ │    <script type="application/ld+json">                      │          │
+│ │    {                                                         │          │
+│ │      "@type": "Event",                                      │          │
+│ │      "name": "Boston AI Meetup",                            │          │
+│ │      "startDate": "2025-11-20T18:00:00",                   │          │
+│ │      "location": {...},                                     │          │
+│ │      "offers": {"url": "..."}                               │          │
+│ │    }                                                         │          │
+│ │    </script>                                                 │          │
+│ │                                                              │          │
+│ │    Parse JSON → Extract fields → Standard format            │          │
+│ └────────────────────┬────────────────────────────────────────┘          │
+│                      │                                                     │
+│                      │ No JSON-LD?                                        │
+│                      ▼                                                     │
+│ ┌─────────────────────────────────────────────────────────────┐          │
+│ │ D. Extract Strategy 2: Heuristics (Fallback)                │          │
+│ │                                                              │          │
+│ │    • Title: <h1> or <title>                                 │          │
+│ │    • Registration: Links with "register", "RSVP"            │          │
+│ │    • Dates: dateparser on text near "date", "when"          │          │
+│ │    • Location: Text near "where", "venue"                   │          │
+│ └────────────────────┬────────────────────────────────────────┘          │
+│                      │                                                     │
+│                      ▼                                                     │
+│ ┌─────────────────────────────────────────────────────────────┐          │
+│ │ E. Normalize to Standard Format                             │          │
+│ │                                                              │          │
+│ │    {                                                         │          │
+│ │      "title": str,                                          │          │
+│ │      "start_date": ISO 8601,                                │          │
+│ │      "location": str,                                       │          │
+│ │      "register_url": str,                                   │          │
+│ │      ...                                                     │          │
+│ │    }                                                         │          │
+│ └─────────────────────────────────────────────────────────────┘          │
+│                                                                             │
+└────────────────────────────────────────────────────────────────────────────┘
+
+╔════════════════════════════════════════════════════════════════════════════╗
+║                            DATA FLOW DIAGRAM                                ║
+╚════════════════════════════════════════════════════════════════════════════╝
+
+User Query: "Find AI meetups in Boston this weekend"
+    │
+    ├─► Parse (spaCy)
+    │       └─► {topic: "AI meetups", location: "Boston", dates: [...]}
+    │
+    ├─► Build Query
+    │       └─► "AI meetups events Boston this weekend"
+    │
+    ├─► Search (SerpAPI)
+    │       └─► [url1, url2, url3, ...]
+    │
+    ├─► Scrape & Extract (BeautifulSoup)
+    │       ├─► url1 → [event1, event2]
+    │       ├─► url2 → [event3]
+    │       └─► url3 → [event4, event5]
+    │
+    ├─► Filter
+    │       ├─► Remove past events
+    │       ├─► Validate required fields
+    │       └─► [event1, event3, event4]
+    │
+    ├─► Deduplicate
+    │       └─► [event1, event3, event4] (unique)
+    │
+    └─► Return JSON
+            └─► [
+                  {
+                    "title": "Boston AI Meetup",
+                    "start_date": "2025-11-20T18:00:00",
+                    "location": "Boston Convention Center",
+                    "register_url": "https://...",
+                    ...
+                  },
+                  ...
+                ]
+
+╔════════════════════════════════════════════════════════════════════════════╗
+║                          TECHNOLOGY STACK                                   ║
+╚════════════════════════════════════════════════════════════════════════════╝
+
+┌─────────────────────────────────────────────────────────────────────────┐
+│ Layer              │ Technology          │ Purpose                      │
+├────────────────────┼─────────────────────┼──────────────────────────────┤
+│ API Framework      │ FastAPI             │ REST web service             │
+│ Data Validation    │ Pydantic            │ Request/response schemas     │
+│ NLP Engine         │ spaCy               │ Named Entity Recognition     │
+│ Date Parsing       │ dateparser          │ Normalize date expressions   │
+│ Web Search         │ SerpAPI             │ Find event pages             │
+│ HTTP Client        │ requests            │ Fetch web pages              │
+│ HTML Parser        │ BeautifulSoup       │ Parse HTML                   │
+│ JSON Parser        │ json (stdlib)       │ Extract JSON-LD              │
+│ Config Management  │ python-dotenv       │ Environment variables        │
+│ Web Server         │ uvicorn             │ ASGI server                  │
+└─────────────────────────────────────────────────────────────────────────┘
+
+╔════════════════════════════════════════════════════════════════════════════╗
+║                          FILE ORGANIZATION                                  ║
+╚════════════════════════════════════════════════════════════════════════════╝
+
+events-extract/
+│
+├─ Core Pipeline
+│  ├─ nlp_parser.py        [NLP] Parse natural language → slots
+│  ├─ search_client.py     [Search] Query web search API
+│  ├─ event_scraper.py     [Scrape] Extract events from HTML
+│  └─ event_finder.py      [Orchestrator] Glue everything together
+│
+├─ API & Configuration
+│  ├─ app.py               [API] FastAPI web service
+│  ├─ config.py            [Config] Centralized configuration
+│  └─ env.example          [Template] Environment variables
+│
+├─ Usage Examples
+│  ├─ example.py           [CLI] Command-line interface
+│  └─ test_example.py      [Test] Test without API key
+│
+├─ Documentation
+│  ├─ README.md            [Overview] Main documentation
+│  ├─ QUICKSTART.md        [Guide] 5-minute setup
+│  ├─ API.md               [Reference] Complete API docs
+│  ├─ ARCHITECTURE.md      [Technical] Deep dive
+│  ├─ PROJECT_SUMMARY.md   [Summary] Project overview
+│  └─ DIAGRAM.txt          [Visual] This file!
+│
+└─ Supporting Files
+   ├─ requirements.txt     [Dependencies] Python packages
+   ├─ Makefile             [Automation] Convenient commands
+   └─ .gitignore           [Git] Ignore patterns
+
+╔════════════════════════════════════════════════════════════════════════════╗
+║                          QUICK START COMMANDS                               ║
+╚════════════════════════════════════════════════════════════════════════════╝
+
+# 1. Setup
+pip install -r requirements.txt
+python -m spacy download en_core_web_sm
+
+# 2. Configure
+cp env.example .env
+# Edit .env: SERP_API_KEY=your_key_here
+
+# 3. Test (no API key needed)
+python test_example.py
+
+# 4. Run CLI
+python example.py "Find AI meetups in Boston"
+
+# 5. Run API Server
+python app.py
+# Visit: http://localhost:8000/docs
+
+# 6. Test API
+curl -X POST "http://localhost:8000/events" \
+  -H "Content-Type: application/json" \
+  -d '{"text": "Find Python conferences in SF"}'
+
+╔════════════════════════════════════════════════════════════════════════════╗
+║                              KEY FEATURES                                   ║
+╚════════════════════════════════════════════════════════════════════════════╝
+
+✅ Natural Language Understanding  - Parse free-form queries
+✅ Intelligent Web Search          - Optimized search queries
+✅ Smart Data Extraction           - JSON-LD + heuristics
+✅ REST API                        - FastAPI with auto-docs
+✅ Production Ready                - Error handling, validation
+✅ No LLM Required                 - Classical NLP only
+✅ Well Documented                 - Comprehensive guides
+✅ Extensible                      - Modular architecture
+
+═══════════════════════════════════════════════════════════════════════════════
+
+                    🎉 EVENT CONCIERGE AGENT 🎉
+           
+              Built with Python + spaCy + FastAPI
+                   No LLMs • Pure NLP • Fast
+                 
+═══════════════════════════════════════════════════════════════════════════════
+
