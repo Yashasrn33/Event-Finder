@@ -245,13 +245,10 @@ class SmartEventExtractor:
             "extraction_method": "jsonld"
         }
         
-        # Parse location
+         # Parse location
         location = data.get("location")
         if location:
-            if isinstance(location, dict):
-                event["location"] = location.get("name") or location.get("address")
-            elif isinstance(location, str):
-                event["location"] = location
+            event["location"] = self._format_location(location)
         
         # Parse organizer
         organizer = data.get("organizer")
@@ -279,6 +276,39 @@ class SmartEventExtractor:
         
         return event if event["title"] else None
     
+
+    def _format_location(self, location) -> Optional[str]:
+        """Convert JSON-LD location structures to a readable string."""
+        if isinstance(location, str):
+            return location
+
+        if isinstance(location, dict):
+            if location.get("name"):
+                return location["name"]
+
+            address = location.get("address")
+            if isinstance(address, str):
+                return address
+            if isinstance(address, dict):
+                parts = []
+                for field in ["streetAddress", "addressLocality", "addressRegion", "postalCode"]:
+                    value = address.get(field)
+                    if value:
+                        parts.append(value)
+                if parts:
+                    return ", ".join(parts)
+                # Fallback to country if nothing else
+                if address.get("addressCountry"):
+                    return address["addressCountry"]
+
+        if isinstance(location, list):
+            for item in location:
+                formatted = self._format_location(item)
+                if formatted:
+                    return formatted
+
+        return None
+
     def _extract_heuristic(self, soup: BeautifulSoup, url: str) -> List[Dict]:
         """Fallback heuristic extraction."""
         from urllib.parse import urljoin
